@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Wyoming `AudioChunk` events now carry the sample rate/width/channels announced by the engine instead of a hardcoded 22050 Hz fallback.
 
 ### Dependencies
-- `regex` 2026.7.19 → 2026.9.29, `sentence-stream` bumped (cherry-picked from dependabot PR #9).
+- `regex` 2026.7.19 → 2026.9.29, `sentence-stream` 1.3.0 → 1.4.0 (cherry-picked from dependabot PR #9).
 
 ## [0.1.1] - 2026-09-08
 ### Added
