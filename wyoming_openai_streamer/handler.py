@@ -142,9 +142,11 @@ class CloudStreamerEventHandler(AsyncEventHandler):
         _LOGGER.debug("Using engine=%s voice=%s", provider, norm_voice)
 
         announced = False
+        last_format: Optional[AudioFormat] = None
         async for kind, payload in engine.stream(text=text, voice_name=norm_voice, cli_args=self.cli_args):
             if kind == "format":
                 fmt: AudioFormat = payload  # type: ignore[assignment]
+                last_format = fmt
                 if send_start and not announced:
                     await self.write_event(
                         AudioStart(rate=fmt.rate, width=fmt.width, channels=fmt.channels).event()
@@ -152,10 +154,14 @@ class CloudStreamerEventHandler(AsyncEventHandler):
                     announced = True
             elif kind == "chunk":
                 data: bytes = payload  # type: ignore[assignment]
-                # Use last-seen format or sensible defaults if not announced yet
-                # (Engines always yield 'format' before the first 'chunk')
+                # Tag chunks with the format the engine announced (engines
+                # always yield 'format' before the first 'chunk')
+                if last_format is not None:
+                    rate, width, channels = last_format.rate, last_format.width, last_format.channels
+                else:
+                    rate, width, channels = 24000, 2, 1
                 await self.write_event(
-                    AudioChunk(audio=data, rate=getattr(self.cli_args, "sample_rate", 22050), width=2, channels=1).event()
+                    AudioChunk(audio=data, rate=rate, width=width, channels=channels).event()
                 )
 
         if send_stop and announced:

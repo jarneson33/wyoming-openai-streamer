@@ -21,8 +21,9 @@ This project builds on [wyoming-piper](https://github.com/rhasspy/wyoming-piper)
     1. For OpenAI cloud, set an API key, [get it here](https://platform.openai.com/settings/organization/api-keys)
     2. Optional: set `openai_base_url` to use an OpenAI-compatible local provider instead of the default cloud endpoint (API key can be left empty for local providers)
     3. Optional: set `speaking_rate` as speech speed multiplier (for example `0.8` slower, `1.0` normal, `1.25` faster)
-    4. Optional: set `openai_voices` to a comma-separated list (example: `alloy,ash,my_custom_voice`)
-    5. Optional: set `openai_languages` to a comma-separated list of locale codes (example: `en-US,fr-FR`)
+    4. Optional: set `openai_response_format` to `pcm` (default) or `wav` — the audio container requested from the provider. Leave at `pcm` unless a provider only supports WAV; compressed formats (mp3/opus/...) are not supported by the Wyoming protocol.
+    5. Optional: set `openai_voices` to a comma-separated list (example: `alloy,ash,my_custom_voice`)
+    6. Optional: set `openai_languages` to a comma-separated list of locale codes (example: `en-US,fr-FR`)
 
 1. Configure Wyoming Protocol in Home Assistant:
     1. Go to Settings => Integrations => Add Integration => Wyoming Protocol
