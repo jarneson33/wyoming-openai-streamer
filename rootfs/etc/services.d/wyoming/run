@@ -17,11 +17,13 @@ openai_model=$(jq -r '.openai_model // "gpt-4o-mini-tts"' "$CONFIG_PATH")
 openai_base_url=$(jq -r '.openai_base_url // ""' "$CONFIG_PATH")
 openai_voices=$(jq -r '.openai_voices // ""' "$CONFIG_PATH")
 openai_languages=$(jq -r '.openai_languages // ""' "$CONFIG_PATH")
+openai_response_format=$(jq -r '.openai_response_format // "pcm"' "$CONFIG_PATH")
 
 # Export settings
 export OPENAI_API_KEY="${openai_key}"
 export OPENAI_TTS_MODEL="$openai_model"
 export OPENAI_TTS_SPEED="$speaking_rate"
+export OPENAI_TTS_RESPONSE_FORMAT="$openai_response_format"
 if [ -n "$openai_base_url" ]; then
   export OPENAI_BASE_URL="$openai_base_url"
 fi

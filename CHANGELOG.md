@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-02
+### Added
+- New `openai_response_format` add-on option (`pcm` default, or `wav`): the streamer now always sends an explicit `response_format` instead of relying on the provider default. Providers that default to compressed audio (e.g. Lemonade returns mp3 for buffered requests) previously produced garbled speech.
+- Loud failure when a provider returns compressed audio (mp3/opus/aac/flac) instead of failing silently as garbled noise.
+
+### Fixed
+- WAV headers with extra RIFF chunks (LIST/INFO) are parsed correctly (chunk walk instead of fixed 44-byte offset).
+- Wyoming `AudioChunk` events now carry the sample rate/width/channels announced by the engine instead of a hardcoded 22050 Hz fallback.
+
 ## [0.1.1] - 2026-09-08
 ### Added
 - Home Assistant add-on packaging and metadata for Wyoming OpenAI Streamer.

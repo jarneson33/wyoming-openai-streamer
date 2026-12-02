@@ -11,6 +11,67 @@ class AudioFormat:
     width: int     # bytes per sample (e.g., 2 for 16-bit)
     channels: int  # 1=mono, 2=stereo
 
+
+# Formats the Wyoming protocol can carry: uncompressed PCM frames only
+# (a WAV container from the provider is accepted and stripped). Compressed
+# formats (mp3/opus/aac/flac) cannot be decoded here, so they are not offered.
+SUPPORTED_RESPONSE_FORMATS = ("pcm", "wav")
+
+
+def response_format_from_env() -> str:
+    """Resolve OPENAI_TTS_RESPONSE_FORMAT (default: 'pcm')."""
+    fmt = os.getenv("OPENAI_TTS_RESPONSE_FORMAT", "").strip().lower() or "pcm"
+    if fmt not in SUPPORTED_RESPONSE_FORMATS:
+        raise ValueError(
+            f"OPENAI_TTS_RESPONSE_FORMAT must be one of "
+            f"{' or '.join(SUPPORTED_RESPONSE_FORMATS)} (got '{fmt}'); the "
+            f"Wyoming protocol can only carry uncompressed PCM audio."
+        )
+    return fmt
+
+
+def _looks_like_wav(buf: bytes) -> bool:
+    return len(buf) >= 12 and buf[0:4] == b"RIFF" and buf[8:12] == b"WAVE"
+
+
+def _looks_like_compressed(buf: bytes) -> bool:
+    """Detect MP3/Ogg/MP4/FLAC containers so we can fail loudly instead of
+    playing a compressed bitstream as raw PCM samples (garbled audio)."""
+    if buf[0:3] == b"ID3":
+        return True
+    if len(buf) >= 2 and buf[0] == 0xFF and (buf[1] & 0xE0) == 0xE0:
+        return True  # MP3 frame sync (11 set bits)
+    if buf[0:4] in (b"OggS", b"fLaC") or buf[4:8] == b"ftyp":
+        return True
+    return False
+
+
+def _parse_wav_header(buf: bytes):
+    """Walk RIFF chunks to locate fmt/data (a fixed 44-byte offset breaks on
+    files with extra chunks like LIST/INFO).
+
+    Returns (rate, width, channels, data_offset), or (None,) when more bytes
+    are needed, or raises on a malformed WAV."""
+    rate = width = channels = None
+    pos = 12
+    while pos + 8 <= len(buf):
+        chunk_id = buf[pos : pos + 4]
+        chunk_size = int.from_bytes(buf[pos + 4 : pos + 8], "little")
+        if chunk_id == b"fmt ":
+            if pos + 8 + 16 > len(buf):
+                return (None,)
+            channels = int.from_bytes(buf[pos + 10 : pos + 12], "little")
+            rate = int.from_bytes(buf[pos + 12 : pos + 16], "little")
+            bits = int.from_bytes(buf[pos + 22 : pos + 24], "little")
+            width = (bits // 8) if bits else 2
+        elif chunk_id == b"data":
+            if rate is None:
+                raise ValueError("WAV 'data' chunk found before 'fmt' chunk")
+            return (rate, width, channels, pos + 8)
+        pos += 8 + chunk_size + (chunk_size & 1)
+    return (None,)
+
+
 class BaseTTSEngine:
     """Uniform async streaming API for TTS engines.
 
@@ -23,8 +84,13 @@ class BaseTTSEngine:
     ) -> AsyncGenerator[Tuple[str, object], None]:
         raise NotImplementedError
 
+
 class OpenAITTSEngine(BaseTTSEngine):
-    """Uses OpenAI TTS streaming; SDK streams WAV by default, so strip header once."""
+    """Streams from an OpenAI-compatible /v1/audio/speech endpoint.
+
+    Always requests an explicit response_format (default: raw pcm) instead of
+    relying on the server default: e.g. lemonade defaults to mp3 for buffered
+    requests, which would be played as raw PCM and sound garbled."""
 
     def __init__(self) -> None:
         self.default_model = "gpt-4o-mini-tts"
@@ -79,34 +145,24 @@ class OpenAITTSEngine(BaseTTSEngine):
         # Resolve model precedence: ENV > default
         model = os.getenv("OPENAI_TTS_MODEL") or self.default_model
         speed = self._parse_speed()
+        response_format = response_format_from_env()
 
-        # WAV header parsing state
-        got_header = False
+        # Container-sniffing state: the provider may still return WAV even when
+        # pcm was requested; raw PCM is passed through untouched.
+        header_done = False
         header_buf = b""
 
-        # Fallbacks until header is parsed
+        # Fallbacks for raw pcm until a WAV header refines them
         sample_rate = 24000
         channels = 1
         width = 2
 
-        def try_parse_wav_header(buf: bytes):
-            # Minimal RIFF/WAVE PCM parse; returns (ok, data_offset, sr, ch, width_bytes)
-            if len(buf) < 44:
-                return (False, 0, None, None, None)
-            if not (buf[0:4] == b"RIFF" and buf[8:12] == b"WAVE"):
-                # If it's already raw PCM for some reason
-                return (True, 0, None, None, None)
-            ch = int.from_bytes(buf[22:24], "little", signed=False)
-            sr = int.from_bytes(buf[24:28], "little", signed=False)
-            bits = int.from_bytes(buf[34:36], "little", signed=False)
-            data_offset = 44
-            return (True, data_offset, sr, ch, (bits // 8) if bits else None)
-
-        # Start streaming; no 'format'/'sample_rate' kwargs here
+        # Start streaming
         request_kwargs = {
             "model": model,
             "voice": voice,
             "input": text,
+            "response_format": response_format,
         }
         if speed is not None:
             request_kwargs["speed"] = speed
@@ -117,25 +173,38 @@ class OpenAITTSEngine(BaseTTSEngine):
                 if not chunk:
                     continue
 
-                if not got_header:
+                if not header_done:
                     header_buf += chunk
-                    ok, data_off, sr, ch, w = try_parse_wav_header(header_buf)
-                    if not ok:
-                        continue
 
-                    if sr: sample_rate = sr
-                    if ch: channels = ch
-                    if w:  width = w
+                    if _looks_like_wav(header_buf):
+                        parsed = _parse_wav_header(header_buf)
+                        if parsed[0] is None:
+                            continue  # need more bytes to find fmt/data
+                        sample_rate, width, channels, data_off = (
+                            parsed[0] or 24000,
+                            parsed[1] or 2,
+                            parsed[2] or 1,
+                            parsed[3],
+                        )
+                        yield ("format", AudioFormat(rate=sample_rate, width=width, channels=channels))
+                        payload = header_buf[data_off:]
+                        if payload:
+                            yield ("chunk", payload)
+                    elif _looks_like_compressed(header_buf):
+                        raise RuntimeError(
+                            "TTS provider returned compressed audio "
+                            f"(response_format='{response_format}' was "
+                            "ignored or unsupported); the Wyoming protocol "
+                            "requires uncompressed pcm or wav. Point the "
+                            "add-on at a provider that supports "
+                            "'response_format: pcm'."
+                        )
+                    else:
+                        # Already raw PCM
+                        yield ("format", AudioFormat(rate=sample_rate, width=width, channels=channels))
+                        yield ("chunk", header_buf)
 
-                    # Announce real audio format now
-                    yield ("format", AudioFormat(rate=sample_rate, width=width, channels=channels))
-
-                    # Emit any payload trailing the header
-                    payload = header_buf[data_off:]
-                    if payload:
-                        yield ("chunk", payload)
-
-                    got_header = True
+                    header_done = True
                     continue
 
                 # After header all chunks are PCM
